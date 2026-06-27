@@ -1,0 +1,21 @@
+# One command runs the whole thing: the bot AND the scheduled scraper,
+# sharing the same data volume. Works identically on your laptop or a cloud VPS.
+#   docker compose up        (local dev)
+#   docker compose up -d     (background / server)
+services:
+  bot:
+    build: .
+    ports:
+      - "8000:8000"
+    env_file: .env
+    volumes:
+      - ./data:/srv/data            # leads.db + scraped_context persist on the host
+    restart: unless-stopped
+
+  scraper:
+    build: .
+    command: python run_scraper.py  # loops on SCRAPE_INTERVAL_HOURS
+    env_file: .env
+    volumes:
+      - ./data:/srv/data            # writes the context the bot reads
+    restart: unless-stopped
