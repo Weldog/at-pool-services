@@ -247,21 +247,56 @@ def _sms_gateway_address():
 def _sms_hot(lead):
     text = _sms_text(lead)
 
-    # 1. Twilio, if configured
-    if os.getenv("TWILIO_SID"):
-        from twilio.rest import Client
-        Client(os.getenv("TWILIO_SID"), os.getenv("TWILIO_TOKEN")).messages.create(
-            body=text,
-            from_=os.getenv("TWILIO_FROM"),
-            to=os.getenv("LEAD_SMS", "+1" + LEAD_NUMBER))
-        print("[NOTIFY] HOT-lead SMS sent (Twilio).")
-        return
+    # 1. Twilio, PRIMARY for HOT leads (to LEAD_SMS). Fully guarded: any failure
+    #    (package missing, bad creds, non-E.164 number, network) is logged and we
+    #    FALL THROUGH to the email-to-SMS gateway instead of crashing the request.
+    #    All values are .strip()'d so a copy-pasted trailing newline in a secret
+    #    can't corrupt the auth header (matches the BREVO_API_KEY handling above).
+    sid = (os.getenv("TWILIO_SID") or "").strip()
+    if sid:
+        token = (os.getenv("TWILIO_TOKEN") or "").strip()
+        from_ = (os.getenv("TWILIO_FROM") or "").strip()
+        to = (os.getenv("LEAD_SMS", "+1" + LEAD_NUMBER) or "").strip()
+        # Only call Twilio when the branch is fully configured; otherwise the
+        # call is guaranteed to raise and we'd emit a misleading FAILED line.
+        if token and from_ and to:
+            print(f"[SMS] using Twilio -> {to}", flush=True)
+            try:
+                from twilio.rest import Client
+                msg = Client(sid, token).messages.create(
+                    body=text,
+                    from_=from_,
+                    to=to)
+                print(f"[SMS] Twilio accepted sid={msg.sid} "
+                      f"status={msg.status} to={to}", flush=True)
+                return
+            except Exception as e:
+                # SECRET-SAFE: log ONLY the exception TYPE + a fixed short
+                # message. NEVER interpolate the exception ({e}) or a repr — a
+                # requests/urllib3 header ValueError/InvalidHeader (e.g. a token
+                # with a stray newline) can embed the raw TWILIO_TOKEN/SID, which
+                # would leak the secret into Render's logs. Falling through to
+                # the email-to-SMS gateway below.
+                print(f"[SMS] Twilio FAILED ({type(e).__name__}) — falling back "
+                      "to email-to-SMS gateway (check TWILIO_* creds, E.164 "
+                      "numbers for TWILIO_FROM/LEAD_SMS, and twilio in "
+                      "requirements.txt)", flush=True)
+        else:
+            print("[SMS] Twilio partially configured (TWILIO_SID set but "
+                  "TWILIO_TOKEN/TWILIO_FROM/LEAD_SMS missing) — using "
+                  "email-to-SMS gateway", flush=True)
 
-    # 2. Email-to-SMS gateway, if carrier is set and SMTP works
+    # 2. Email-to-SMS gateway fallback, if carrier is set and email transport works
     gateway = _sms_gateway_address()
-    if gateway and _send_email(gateway, "", text):
-        print(f"[NOTIFY] HOT-lead SMS sent (email-to-SMS → {gateway}).")
-        return
+    if gateway:
+        print(f"[SMS] using email-to-SMS gateway -> {gateway}", flush=True)
+        if _send_email(gateway, "", text):
+            print(f"[NOTIFY] HOT-lead SMS sent (email-to-SMS -> {gateway}).",
+                  flush=True)
+            return
+        print(f"[SMS] email-to-SMS gateway send FAILED -> {gateway}", flush=True)
 
-    # 3. Nothing configured → log only
-    print(f"[NOTIFY — HOT lead, SMS not configured] would text {LEAD_NUMBER}: {text}")
+    # 3. Nothing configured / all paths failed -> log only
+    print("[SMS] not configured", flush=True)
+    print(f"[NOTIFY - HOT lead, SMS not sent] would text {LEAD_NUMBER}: {text}",
+          flush=True)

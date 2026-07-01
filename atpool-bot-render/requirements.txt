@@ -4,5 +4,5 @@ openai>=1.30
 python-dotenv>=1.0
 requests>=2.31
 beautifulsoup4>=4.12
-# optional, only if you wire up HOT-lead SMS:
-# twilio>=9.0
+# HOT-lead SMS via Twilio (falls back to the email-to-SMS gateway if unset):
+twilio>=9.0,<10
