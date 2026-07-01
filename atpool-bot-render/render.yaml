@@ -2,7 +2,9 @@ services:
   - type: web
     name: atpool-bot
     runtime: docker
-    plan: free
+    plan: free            # NOTE: free tier blocks outbound SMTP (25/465/587);
+                          # the HTTP email API below (Brevo/Resend, port 443)
+                          # works regardless of plan.
     healthCheckPath: /
     envVars:
       - key: LLM_PROVIDER
@@ -26,3 +28,13 @@ services:
         sync: false
       - key: LEAD_EMAIL
         value: reggie@atpoolservices.com
+      # HTTP email API (port 443) — the reliable path on Render, which blocks
+      # outbound SMTP. Set ONE key below in the dashboard and notify.py picks it
+      # up automatically (auto-detected, no code change needed).
+      - key: BREVO_API_KEY    # Brevo → SMTP & API → API Keys (free: 300 emails/day)
+        sync: false
+      - key: RESEND_API_KEY   # resend.com/api-keys (needs a verified sending domain)
+        sync: false
+      - key: EMAIL_FROM       # verified sender, e.g. leads@atpoolservices.com
+        sync: false
+      # EMAIL_PROVIDER optional override: brevo | resend | smtp (auto-detected if unset)
