@@ -12,6 +12,9 @@ COPY . .
 
 # Cloud platforms (Cloud Run, Render, etc.) inject $PORT. Default 8000 locally.
 ENV PORT=8000
+# Unbuffered stdout so [BOOT]/[NOTIFY]/[BREVO] log lines appear in Render logs
+# immediately instead of sitting in a block buffer.
+ENV PYTHONUNBUFFERED=1
 EXPOSE 8000
 
 # Shell form so $PORT expands. 0.0.0.0 so it's reachable outside the container.

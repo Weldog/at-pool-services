@@ -15,6 +15,9 @@ from email.mime.text import MIMEText
 
 import requests
 
+print("[BOOT] atpool-bot notify.py transport-build=brevo+diag "
+      f"commit={os.getenv('RENDER_GIT_COMMIT', '?')[:7]}", flush=True)
+
 LEAD_EMAIL = "reggie@atpoolservices.com"
 LEAD_NUMBER = "8323927217"
 
@@ -52,9 +55,10 @@ This lead is marked as {lead.get('urgency','')}. Log in to your dashboard to upd
 
 
 def _sender_addr():
-    """Verified 'From' address for the HTTP email APIs (and SMTP fallback)."""
-    return (os.getenv("EMAIL_FROM") or os.getenv("SMTP_FROM")
-            or os.getenv("SMTP_USER") or os.getenv("LEAD_EMAIL", LEAD_EMAIL))
+    """Verified 'From' address for the HTTP email APIs (and SMTP fallback).
+    Stripped so a copy-pasted trailing newline can't corrupt the sender."""
+    return ((os.getenv("EMAIL_FROM") or os.getenv("SMTP_FROM")
+             or os.getenv("SMTP_USER") or os.getenv("LEAD_EMAIL", LEAD_EMAIL)) or "").strip()
 
 
 def _provider():
@@ -64,11 +68,11 @@ def _provider():
     p = (os.getenv("EMAIL_PROVIDER") or "").lower().strip()
     if p in ("brevo", "resend", "smtp"):
         return p
-    if os.getenv("BREVO_API_KEY"):
+    if (os.getenv("BREVO_API_KEY") or "").strip():
         return "brevo"
-    if os.getenv("RESEND_API_KEY"):
+    if (os.getenv("RESEND_API_KEY") or "").strip():
         return "resend"
-    if os.getenv("SMTP_HOST"):
+    if (os.getenv("SMTP_HOST") or "").strip():
         return "smtp"
     return None
 
@@ -116,56 +120,70 @@ def _send_smtp(to_addr, subject, body):
 
 def _send_brevo(to_addr, subject, body):
     """HTTP email via Brevo (api.brevo.com) over port 443 — works on any Render
-    plan. Needs BREVO_API_KEY and a verified sender (EMAIL_FROM)."""
-    key = os.getenv("BREVO_API_KEY")
-    if not key:
+    plan. Needs BREVO_API_KEY and a Brevo-VERIFIED sender (EMAIL_FROM); Brevo
+    rejects free-webmail (yahoo/gmail) senders, which yields 0 transactional
+    logs. Diagnostic prints are secret-safe: the API key is never logged."""
+    raw_key = os.getenv("BREVO_API_KEY") or ""
+    key = raw_key.strip()                       # strip: a pasted trailing \n
+    if not key:                                 # would break the api-key header
+        print("[BREVO] skipped — BREVO_API_KEY empty/unset", flush=True)
         return False
+    sender = _sender_addr()
     payload = {
-        "sender": {"email": _sender_addr()},
+        "sender": {"email": sender},
         "to": [{"email": to_addr}],
         "subject": subject or "AT Pool lead",
         "textContent": body or " ",
     }
+    # Key is MASKED — only length + the repr of the raw last char (reveals a
+    # trailing newline/space without disclosing any usable key material).
+    print(f"[BREVO] -> POST api.brevo.com  sender={sender!r} to={to_addr!r} "
+          f"key_len={len(key)} raw_len={len(raw_key)} raw_tail={raw_key[-1]!r}",
+          flush=True)
     try:
         r = requests.post(
             "https://api.brevo.com/v3/smtp/email",
             headers={"api-key": key, "content-type": "application/json",
                      "accept": "application/json"},
             json=payload, timeout=8)
-        if 200 <= r.status_code < 300:
-            return True
-        print(f"[SMTP ERROR] Brevo HTTP {r.status_code}: {r.text[:200]}")
-        return False
+        print(f"[BREVO] <- HTTP {r.status_code}: {r.text[:300]}", flush=True)
+        return 200 <= r.status_code < 300
     except Exception as e:
-        print(f"[SMTP ERROR] {type(e).__name__}: {e}")
+        # NEVER interpolate the exception here: an invalid-header ValueError
+        # embeds the raw api-key, which would leak the secret into the logs.
+        print(f"[BREVO ERROR] {type(e).__name__} — request NOT sent; if "
+              "ValueError/InvalidHeader, the api-key header is malformed "
+              "(see raw_tail above for a trailing newline)", flush=True)
         return False
 
 
 def _send_resend(to_addr, subject, body):
     """HTTP email via Resend (api.resend.com) over port 443 — works on any Render
     plan. Needs RESEND_API_KEY and a verified-domain sender (EMAIL_FROM, e.g.
-    leads@atpoolservices.com)."""
-    key = os.getenv("RESEND_API_KEY")
+    leads@atpoolservices.com). Diagnostic prints are secret-safe."""
+    key = (os.getenv("RESEND_API_KEY") or "").strip()
     if not key:
         return False
+    sender = _sender_addr()
     payload = {
-        "from": _sender_addr(),
+        "from": sender,
         "to": [to_addr],
         "subject": subject or "AT Pool lead",
         "text": body or " ",
     }
+    print(f"[RESEND] -> POST api.resend.com  from={sender!r} to={to_addr!r} "
+          f"key_len={len(key)}", flush=True)
     try:
         r = requests.post(
             "https://api.resend.com/emails",
             headers={"authorization": f"Bearer {key}",
                      "content-type": "application/json"},
             json=payload, timeout=8)
-        if 200 <= r.status_code < 300:
-            return True
-        print(f"[SMTP ERROR] Resend HTTP {r.status_code}: {r.text[:200]}")
-        return False
+        print(f"[RESEND] <- HTTP {r.status_code}: {r.text[:300]}", flush=True)
+        return 200 <= r.status_code < 300
     except Exception as e:
-        print(f"[SMTP ERROR] {type(e).__name__}: {e}")
+        # Never interpolate the exception (may embed the bearer token).
+        print(f"[RESEND ERROR] {type(e).__name__} — request NOT sent", flush=True)
         return False
 
 
@@ -173,10 +191,13 @@ def notify(lead):
     """Public entry point — fully guarded so a notification failure can never
     break the chat request or lose the lead (the lead is already saved before
     this runs). Worst case it logs an error and returns."""
+    print(f"[NOTIFY] entered — firstName={lead.get('firstName')!r} "
+          f"phone_present={bool(lead.get('phone'))} urgency={lead.get('urgency')!r}",
+          flush=True)
     try:
         _dispatch(lead)
     except Exception as e:
-        print(f"[NOTIFY ERROR] {type(e).__name__}: {e}")
+        print(f"[NOTIFY ERROR] {type(e).__name__}: {e}", flush=True)
 
 
 def _dispatch(lead):
@@ -187,7 +208,10 @@ def _dispatch(lead):
     subject = f"NEW LEAD — {tier} | {first} {last} | {zc}"
     body = _email_body(lead)
 
-    to = os.getenv("LEAD_EMAIL", LEAD_EMAIL)
+    to = (os.getenv("LEAD_EMAIL", LEAD_EMAIL) or "").strip()
+    print(f"[DISPATCH] provider={_provider()!r} EMAIL_PROVIDER={os.getenv('EMAIL_PROVIDER')!r} "
+          f"has_brevo={bool((os.getenv('BREVO_API_KEY') or '').strip())} "
+          f"sender={_sender_addr()!r} to={to!r}", flush=True)
     if _send_email(to, subject, body):
         print(f"[NOTIFY] Email sent: {subject}")
     else:

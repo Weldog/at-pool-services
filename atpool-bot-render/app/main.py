@@ -59,6 +59,12 @@ def chat(inp: ChatIn):
             lead = None
     reply = LEAD_RE.sub("", raw).strip()
 
+    print(f"[CHAT] lead_parsed={lead is not None} "
+          f"firstName={(lead.get('firstName') if lead else None)!r} "
+          f"phone_present={bool(lead.get('phone')) if lead else False} "
+          f"gate_pass={bool(lead and lead.get('firstName') and lead.get('phone'))}",
+          flush=True)
+
     if lead and lead.get("firstName") and lead.get("phone"):
         full = inp.messages + [{"role": "assistant", "content": reply}]
         lead_id = store.save_lead(lead)
